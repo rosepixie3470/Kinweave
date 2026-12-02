@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>KinWeave</title>
+
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#0e1117">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="KinWeave">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+
+<link rel="stylesheet" href="styles.css">
+
+<script>
+/* ======================================================================
+   SELF-HEAL: clear any service worker / cache from a previous upload
+   ====================================================================== */
+(function () {
+  try {
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.getRegistrations()
+        .then(function (rs) { rs.forEach(function (r) { r.unregister(); }); })
+        .catch(function () {});
+    }
+    if (window.caches && caches.keys) {
+      caches.keys()
+        .then(function (ks) { ks.forEach(function (k) { caches.delete(k); }); })
+        .catch(function () {});
+    }
+  } catch (e) {}
+})();
+
+/* ======================================================================
+   DIAGNOSTIC OVERLAY
+   ====================================================================== */
+(function () {
+  var seen = [];
+
+  function paint() {
+    var box = document.getElementById('crashBox');
+    if (!box || !seen.length) return;
+    document.getElementById('crashList').innerHTML = seen.map(function (e) {
+      return '<p class="err"><b>' + e.t + '</b>\n' + e.d + '</p>';
+    }).join('');
+    box.hidden = false;
+  }
+
+  function show(title, detail) {
+    seen.push({ t: title, d: detail });
+    if (document.getElementById('crashBox')) paint();
+    else document.addEventListener('DOMContentLoaded', paint);
+  }
+
+  window.addEventListener('error', function (e) {
+    if (e.target && e.target !== window && e.target.tagName) {
+      show('Failed to load ' + e.target.tagName.toLowerCase(),
+           (e.target.src || e.target.href || '(unknown url)'));
+      return;
+    }
+    show(e.message || 'Script error',
+         (e.filename || '?') + '  line ' + (e.lineno || '?'));
+  }, true);
+
+  window.addEventListener('unhandledrejection', function (e) {
+    show('Unhandled promise rejection',
+         String((e.reason && (e.reason.stack || e.reason.message)) || e.reason));
+  });
+
+  window.addEventListener('load', function () {
+    setTimeout(function () {
+      if (!window.KW || !window.KW.booted) {
+        show('App did not start',
+             'One of the app-*.js files is missing, truncated, or failed to parse.\n' +
+             'Check that index.html, styles.css and all four app-*.js files\n' +
+             'are present in the repository.');
+      }
+    }, 1800);
+  });
+
+  window.__kwShow = show;
+  window.__kwClear = function () {
+    seen = [];
+    var box = document.getElementById('crashBox');
+    if (box) box.hidden = true;
+  };
+})();
+</script>
+</head>
+<body>
+
+<header class="topbar">
+  <button class="icon-btn drawer-btn" id="btnDrawerPeople">&#9776;</button>
+  <div class="brand">
+    <span class="brand-mark">K</span>
+    <h1>KinWeave</h1>
+  </div>
+  <div class="world-wrap">
+    <span class="lbl">Save</span>
+    <select class="tsel" id="worldSel" title="Switch save file"></select>
+  </div>
+  <nav class="tabs" id="viewTabs">
+    <button class="tab active" data-view="tree"><span class="ti">&#9696;</span><span>Tree</span></button>
+    <button class="tab" data-view="web"><span class="ti">&#9735;</span><span>Web</span></button>
+    <button class="tab" data-view="album"><span class="ti">&#9635;</span><span>Album</span></button>
+    <button class="tab" data-view="directory"><span class="ti">&#9776;</span><span>List</span></button>
+  </nav>
+  <div class="topbar-actions">
+    <input type="search" id="searchBox" placeholder="Search">
+    <button class="btn primary" id="btnAddPerson"><span class="wide-only">+ Person</span><span class="narrow-only">+</span></button>
+    <button class="btn" id="btnAddLink"><span class="wide-only">+ Relationship</span><span class="narrow-only">&#8651;</span></button>
+    <button class="icon-btn drawer-btn" id="btnDrawerDetail">&#9432;</button>
+    <div class="menu-wrap">
+      <button class="btn ghost" id="btnMenu">&#8942;</button>
+      <div class="menu" id="dataMenu" hidden>
+        <button id="btnInstall" hidden>&#11015; Install app</button>
+        <button id="btnManageSaves">&#128451; Manage save files</button>
+        <div class="sep"></div>
+        <button id="btnExport">Export this save (.json)</button>
+        <button id="btnImport">Import file (.json / .ged / .ftz)</button>
+        <div class="sep"></div>
+        <button id="btnSample">Replace with sample data</button>
+        <button id="btnClear" class="danger">Empty this save</button>
+      </div>
+    </div>
+    <input type="file" id="importFile"
+      accept=".json,.ged,.gedcom,.ftz,.zip,.txt,application/json,text/plain,application/zip" hidden>
+  </div>
+</header>
+
+<div class="drawer-scrim" id="drawerScrim" hidden></div>
+
+<main class="layout">
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar-head">
+      <h2>People</h2>
+      <span class="count" id="peopleCount">0</span>
+      <button class="icon-btn drawer-close" data-drawer-close="sidebar">&times;</button>
+    </div>
+    <ul class="people-list" id="peopleList"></ul>
+  </aside>
+
+  <section class="stage">
+    <div class="view" id="view-tree">
+      <div class="stage-toolbar">
+        <select class="tsel" id="treeFamily" title="Which family to show"></select>
+        <button class="btn tiny" id="btnFocusFamily" title="Show the selected person's family">Focus</button>
+        <label class="chk"><input type="checkbox" id="treeShowSpouse" checked> Partners</label>
+        <label class="chk" title="Dashed violet lines to a spouse's own parents"><input type="checkbox" id="treeShowInMarried" checked> In-married</label>
+        <label class="chk"><input type="checkbox" id="treeShowSibling"> Siblings</label>
+        <label class="chk"><input type="checkbox" id="treeShowDates"> Dates</label>
+        <label class="chk" title="Fade everyone outside the selected person's bloodline"><input type="checkbox" id="treeFocusLine"> Focus lineage</label>
+        <span class="spacer"></span>
+        <button class="btn tiny" data-zoom="tree" data-dir="in">+</button>
+        <button class="btn tiny" data-zoom="tree" data-dir="out">&minus;</button>
+        <button class="btn tiny" data-zoom="tree" data-dir="fit">Fit</button>
+      </div>
+      <svg id="treeSvg" class="canvas"></svg>
+      <p class="empty-hint" id="treeEmpty" hidden>No parent &rarr; child links yet.</p>
+    </div>
+
+    <div class="view" id="view-web" hidden>
+      <div class="stage-toolbar wrap">
+        <select class="tsel" id="webFamily" title="Which family to show"></select>
+        <div class="type-filters" id="typeFilters"></div>
+        <span class="spacer"></span>
+        <button class="btn tiny" id="btnReheat">Re-layout</button>
+        <button class="btn tiny" data-zoom="web" data-dir="in">+</button>
+        <button class="btn tiny" data-zoom="web" data-dir="out">&minus;</button>
+        <button class="btn tiny" data-zoom="web" data-dir="fit">Fit</button>
+      </div>
+      <svg id="webSvg" class="canvas"></svg>
+    </div>
+
+    <div class="view" id="view-album" hidden>
+      <div class="stage-toolbar">
+        <label class="btn tiny primary">+ Add photos<input type="file" id="albumFiles" accept="image/*" multiple hidden></label>
+        <label class="chk"><input type="checkbox" id="albumUntagged"> Untagged only</label>
+        <span class="muted small" id="albumStats"></span>
+        <span class="spacer"></span>
+      </div>
+      <div class="album-grid" id="albumGrid"></div>
+    </div>
+
+    <div class="view" id="view-directory" hidden>
+      <div class="table-wrap">
+        <table class="dir-table">
+          <thead><tr>
+            <th data-sort="name">Name</th>
+            <th data-sort="gender">Gender</th>
+            <th data-sort="birth">Born</th>
+            <th data-sort="death">Died</th>
+            <th data-sort="occupation">Role</th>
+            <th data-sort="links">Links</th>
+            <th data-sort="photos">Pics</th>
+            <th></th>
+          </tr></thead>
+          <tbody id="dirBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <aside class="detail" id="detailPanel">
+    <button class="icon-btn drawer-close detail-close" data-drawer-close="detailPanel">&times;</button>
+    <div class="detail-empty" id="detailEmpty"><p>Select a person to see their profile, photos and relationships.</p></div>
+    <div id="detailBody" hidden></div>
+  </aside>
+</main>
+
+<!-- ============ person ============ -->
+<div class="modal-backdrop" id="personModal" hidden>
+  <div class="modal">
+    <header><h3 id="personModalTitle">Add person</h3>
+      <button class="icon-btn" data-close="personModal">&times;</button></header>
+    <div class="modal-body">
+      <div class="grid2">
+        <label>Full name<input id="pName" type="text" placeholder="e.g. Mara Vendrell"></label>
+        <label>Nickname / title<input id="pNick" type="text" placeholder="e.g. The Elder"></label>
+        <label>Gender<select id="pGender">
+          <option value="unspecified">Unspecified</option>
+          <option value="female">Female</option>
+          <option value="male">Male</option>
+          <option value="nonbinary">Non-binary</option>
+          <option value="other">Other</option>
+        </select></label>
+        <label>Role / occupation<input id="pOccupation" type="text" placeholder="e.g. Blacksmith"></label>
+        <label>Born<input id="pBirth" type="text" placeholder="Year or free text"></label>
+        <label>Died<input id="pDeath" type="text" placeholder="blank if living"></label>
+      </div>
+      <label>Notes / bio<textarea id="pBio" rows="4"></textarea></label>
+      <div class="photo-block">
+        <div class="photo-block-head">
+          <strong>Photos</strong>
+          <span>
+            <label class="btn tiny" id="lblUpload">+ Upload<input type="file" id="pPhotosNew" accept="image/*" multiple hidden></label>
+            <button class="btn tiny" id="btnLinkExisting">Link existing</button>
+          </span>
+        </div>
+        <p class="muted small" id="photoHint"></p>
+        <div class="photo-strip" id="photoStrip"></div>
+      </div>
+    </div>
+    <footer>
+      <button class="btn danger ghost" id="btnDeletePerson">Delete</button>
+      <span class="spacer"></span>
+      <button class="btn ghost" data-close="personModal">Cancel</button>
+      <button class="btn primary" id="btnSavePerson">Save</button>
+    </footer>
+  </div>
+</div>
+
+<!-- ============ relationship ============ -->
+<div class="modal-backdrop" id="linkModal" hidden>
+  <div class="modal narrow">
+    <header><h3>Add relationship</h3>
+      <button class="icon-btn" data-close="linkModal">&times;</button></header>
+    <div class="modal-body">
+      <label>Type<select id="lType"></select></label>
+      <p class="muted small" id="lHint"></p>
+      <label><span id="lFromLabel">From</span><select id="lFrom"></select></label>
+      <label><span id="lToLabel">To</span><select id="lTo"></select></label>
+      <label>Note (optional)<input id="lNote" type="text"></label>
+    </div>
+    <footer><span class="spacer"></span>
+      <button class="btn ghost" data-close="linkModal">Cancel</button>
+      <button class="btn primary" id="btnSaveLink">Add</button>
+    </footer>
+  </div>
+</div>
+
+<!-- ============ photo viewer ============ -->
+<div class="modal-backdrop" id="photoModal" hidden>
+  <div class="modal wide">
+    <header>
+      <h3 id="pvHead">Photo</h3>
+      <span class="muted small" id="pvCount"></span>
+      <button class="icon-btn" data-close="photoModal">&times;</button>
+    </header>
+    <div class="pv">
+      <div class="pv-img">
+        <button class="pv-nav prev" id="pvPrev">&#8249;</button>
+        <img id="pvImg" alt="">
+        <button class="pv-nav next" id="pvNext">&#8250;</button>
+      </div>
+      <aside class="pv-side">
+        <h4>People in this photo</h4>
+        <div id="pvPeople"></div>
+        <label style="margin-top:12px">Add someone
+          <select id="pvAdd"></select></label>
+        <label>Caption<input id="pvTitle" type="text" placeholder="e.g. Midwinter feast"></label>
+        <label>Note<textarea id="pvNote" rows="3"></textarea></label>
+        <p class="muted small">&#9734; marks the photo as that person's portrait.</p>
+      </aside>
+    </div>
+    <footer>
+      <button class="btn danger ghost" id="btnPhotoDelete">Delete photo</button>
+      <span class="spacer"></span>
+      <button class="btn primary" data-close="photoModal">Done</button>
+    </footer>
+  </div>
+</div>
+
+<!-- ============ photo picker ============ -->
+<div class="modal-backdrop" id="pickModal" hidden>
+  <div class="modal wide">
+    <header><h3 id="pickTitle">Link existing photo</h3>
+      <button class="icon-btn" data-close="pickModal">&times;</button></header>
+    <div class="modal-body flush">
+      <div class="pick-grid" id="pickGrid"></div>
+    </div>
+    <footer><span class="muted small">Tap a photo to tag or untag this person.</span>
+      <span class="spacer"></span>
+      <button class="btn primary" data-close="pickModal">Done</button>
+    </footer>
+  </div>
+</div>
+
+<!-- ============ save files ============ -->
+<div class="modal-backdrop" id="savesModal" hidden>
+  <div class="modal">
+    <header><h3>Save files</h3>
+      <button class="icon-btn" data-close="savesModal">&times;</button></header>
+    <div class="modal-body">
+      <div class="saves-list" id="savesList"></div>
+      <div style="margin-top:16px">
+        <h4 class="muted small" style="margin:0 0 4px">Browser storage</h4>
+        <div class="bar" id="storeBar"><i style="width:0"></i></div>
+        <p class="muted small" id="storageInfo"></p>
+      </div>
+    </div>
+    <footer>
+      <button class="btn" id="btnNewWorld">+ New empty</button>
+      <label class="btn" id="lblNewFromFile">New from file
+        <input type="file" id="newWorldFile"
+          accept=".json,.ged,.gedcom,.ftz,.zip,.txt,application/json,text/plain,application/zip" hidden></label>
+      <span class="spacer"></span>
+      <button class="btn primary" data-close="savesModal">Done</button>
+    </footer>
+  </div>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+
+<div id="crashBox" hidden>
+  <h4>&#9888; Diagnostics</h4>
+  <p class="hint">Copy this text and send it over.</p>
+  <div id="crashList"></div>
+  <button onclick="window.__kwClear()">Dismiss</button>
+  <button onclick="(async()=>{if(navigator.serviceWorker){var r=await navigator.serviceWorker.getRegistrations();for(var x of r)await x.unregister();}if(window.caches){var k=await caches.keys();for(var n of k)await caches.delete(n);}location.reload();})()">Clear cache &amp; reload</button>
+</div>
+
+<script src="app-1-core.js"></script>
+<script src="app-2-graph.js"></script>
+<script src="app-3-views.js"></script>
+<script src="app-4-ui.js"></script>
+</body>
+</html>
